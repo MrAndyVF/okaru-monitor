@@ -1,0 +1,87 @@
+{
+  "apps": {
+    "monitor": {
+      "title": "Monitor del sistema",
+      "close": "Cerrar",
+      "cancel": "Cancelar",
+      "overview": "Resumen",
+      "processes": "Procesos",
+      "cpu": "CPU",
+      "memory": "Memoria",
+      "gpu": "GPU",
+      "network": "Red",
+      "cores": "Núcleos",
+      "disks": "Discos",
+      "system": "Sistema",
+      "load": "Carga {value}",
+      "swap": "Swap {value}",
+      "vram": "VRAM {value}",
+      "peak": "Escala {value}",
+      "waiting": "Esperando datos",
+      "cores-info": "{count} núcleo · máx. {value}",
+      "cores-info-plural": "{count} · máx. {value}",
+      "info": {
+        "processor": "Procesador",
+        "graphics": "Gráficos",
+        "distro": "Distribución",
+        "kernel": "Núcleo",
+        "uptime": "Encendido"
+      },
+      "time": {
+        "seconds": "{s} s",
+        "minutes": "{m} min",
+        "hours": "{h} h {m} min",
+        "days": "{d} d {h} h"
+      },
+      "search": "Buscar por nombre, orden, usuario o PID",
+      "scope": {
+        "mine": "Míos",
+        "mine-hint": "Los procesos de tu usuario",
+        "apps": "Apps",
+        "apps-hint": "Solo tus aplicaciones abiertas",
+        "all": "Todos",
+        "all-hint": "Todos los procesos, también los del sistema"
+      },
+      "column": {
+        "name": "Nombre",
+        "user": "Usuario",
+        "cpu": "CPU",
+        "memory": "Memoria",
+        "pid": "PID"
+      },
+      "sort-by": "Ordenar por {column}",
+      "empty": "Ningún proceso coincide",
+      "count": "{count} proceso",
+      "count-plural": "{count} procesos",
+      "choose": "Elige un proceso para ver sus detalles",
+      "threads": "{count} hilo",
+      "threads-plural": "{count} hilos",
+      "parent": "Padre {pid}",
+      "running": "Abierto hace {time}",
+      "stopped": "Detenido",
+      "zombie": "Terminado, a la espera de su padre",
+      "terminate": "Terminar",
+      "terminate-hint": "Pedirle que se cierre (Supr)",
+      "kill": "Matar",
+      "kill-hint": "Cerrarlo a la fuerza (Mayús+Supr)",
+      "copy-command": "Copiar orden",
+      "copy-pid": "Copiar PID",
+      "confirm": {
+        "terminate": "¿Terminar {name}? (PID {pid})",
+        "terminate-body": "Se le pide que se cierre. Los cambios sin guardar pueden perderse.",
+        "kill": "¿Matar {name}? (PID {pid})",
+        "kill-body": "Se cierra al instante, sin oportunidad de guardar nada.",
+        "critical": "Tu sesión depende de este proceso: cerrarlo puede sacarte de ella o dejar el equipo sin responder.",
+        "other-user": "Es de {user}, así que se pedirá tu contraseña."
+      },
+      "result": {
+        "sent": "Cerrando {name}…",
+        "closed": "{name} se cerró",
+        "failed": "No se pudo cerrar {name}",
+        "not-permitted": "Sin permiso para cerrar {name}",
+        "authorizing": "Esperando permiso para cerrar {name}…",
+        "still-open": "{name} sigue abierto. Si no responde, usa Matar."
+      }
+    }
+  }
+}

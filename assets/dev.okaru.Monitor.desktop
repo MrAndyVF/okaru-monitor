@@ -1,0 +1,16 @@
+[Desktop Entry]
+Type=Application
+Version=1.5
+Name=System Monitor
+Name[es]=Monitor del sistema
+GenericName=System Monitor
+GenericName[es]=Monitor del sistema
+Comment=CPU, memory, GPU, network and disks at a glance, and the processes that use them
+Comment[es]=CPU, memoria, GPU, red y discos de un vistazo, y los procesos que los usan
+Keywords=process;task manager;cpu;memory;gpu;kill;terminate;performance;
+Keywords[es]=procesos;administrador de tareas;cpu;memoria;gpu;matar;terminar;rendimiento;
+Exec=okaru-monitor
+Icon=utilities-system-monitor
+Categories=System;Monitor;
+StartupWMClass=dev.okaru.Monitor
+Terminal=false
