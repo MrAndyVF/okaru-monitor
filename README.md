@@ -4,7 +4,8 @@
 
 The system monitor of [OKARU](https://github.com/MrAndyVF/okaru) (郁), with the shell's look and theme.
 
-- **Overview**: CPU, memory, GPU, network, each core and the disks, with the last two minutes of history.
+- **Overview**: CPU, memory, GPU, network, each core and the disks, with the last minute of history. OKARU keeps it loaded and hidden from
+  login, so it opens at once with its graphs already filled (on a laptop it stops measuring while hidden).
 - **Processes**: search, filter (yours, your apps or all) and sort them; terminate one or kill it if it does not respond.
   Other users' processes ask for your password.
 
@@ -46,7 +47,8 @@ MIT.
 
 El monitor del sistema de [OKARU](https://github.com/MrAndyVF/okaru) (郁), con el aspecto y el tema de la shell.
 
-- **Resumen**: CPU, memoria, GPU, red, cada núcleo y los discos, con los dos últimos minutos de historial.
+- **Resumen**: CPU, memoria, GPU, red, cada núcleo y los discos, con el último minuto de historial. OKARU la deja cargada y
+  oculta al iniciar sesión: abre al instante con los gráficos ya llenos (en un portátil no mide mientras está oculta).
 - **Procesos**: búscalos, fíltralos (los tuyos, tus apps o todos) y ordénalos; termina uno o mátalo si no responde. Los
   de otros usuarios piden tu contraseña.
 

@@ -6,6 +6,7 @@
 #include "core/input/key_symbols.h"
 #include "core/process/process.h"
 #include "i18n/i18n.h"
+#include "render/animation/animation_manager.h"
 #include "system/desktop_entry.h"
 #include "system/disk_mounts.h"
 #include "system/distro_info.h"
@@ -24,6 +25,7 @@
 #include <csignal>
 #include <filesystem>
 #include <format>
+#include <fstream>
 #include <linux/input-event-codes.h>
 #include <sstream>
 #include <unistd.h>
@@ -44,6 +46,24 @@ namespace okaru::monitor {
     constexpr float kPidWidth = 84.0F;
     constexpr float kUserFrom = 760.0F; // más estrecha, la ventana deja sitio al nombre
     constexpr std::chrono::seconds kPatience{5};
+    // Una muestra se publica algo después de tomarse (leer la GPU tarda): sin este margen la curva daría un tirón.
+    constexpr std::chrono::milliseconds kSampleDelay{50};
+    constexpr std::chrono::milliseconds kGraphFrame{20}; // avanza menos de un píxel por cuadro: más es gastar GPU
+
+    constexpr int kCoreSamples = 40; // 20 s: un minuto no se distingue en un gráfico tan pequeño
+
+    void plot(
+        Graph* graph, std::size_t series, const std::vector<SystemStats>& history,
+        const std::function<double(const SystemStats&)>& value
+    ) {
+      std::vector<float> values;
+      values.reserve(history.size());
+      for (const SystemStats& sample : history) {
+        values.push_back(static_cast<float>(std::clamp(value(sample), 0.0, 1.0)));
+      }
+      graph->setSeries(series, std::move(values));
+      graph->markLayoutDirty();
+    }
 
     std::string percent(double value) { return std::format("{:.0F}%", value); }
 
@@ -113,6 +133,21 @@ namespace okaru::monitor {
         }
       }
       return {};
+    }
+
+    // Con batería no se mide mientras está oculta: leer la GPU puede impedir que la dedicada se duerma.
+    bool hasBattery() {
+      std::error_code ec;
+      for (const auto& supply : std::filesystem::directory_iterator("/sys/class/power_supply", ec)) {
+        std::string type;
+        std::string scope; // «Device»: la de un ratón o unos auriculares
+        std::getline(std::ifstream(supply.path() / "type"), type);
+        std::getline(std::ifstream(supply.path() / "scope"), scope);
+        if (type == "Battery" && scope != "Device") {
+          return true;
+        }
+      }
+      return false;
     }
 
   } // namespace
@@ -251,44 +286,87 @@ namespace okaru::monitor {
     std::uint64_t m_revision = 1;
   };
 
-  MonitorWindow::MonitorWindow(apps::OkaruApp& app)
-      : m_app(app), m_monitor([&app] {
-          auto config = app.config().config().system.monitor; // conserva el sensor de temperatura elegido
-          config.enabled = true;
-          config.cpuPollSeconds = 1.0F;
-          config.gpuPollSeconds = 2.0F;
-          config.memoryPollSeconds = 1.0F;
-          config.networkPollSeconds = 1.0F;
-          return config;
-        }()),
-        m_adapter(std::make_unique<Rows>(*this)) {
-    m_monitor.retainCpuTemp();
-    m_monitor.retainCpuCores();
-    m_monitor.retainGpuTemp();
-    m_monitor.retainGpuUsage();
-    m_monitor.retainGpuVram();
-    for (const DesktopEntry& entry : desktopEntries()) {
-      if (const std::string program = programOf(entry.exec); !program.empty() && !entry.icon.empty()) {
-        m_iconByProgram.try_emplace(StringUtils::toLower(program), entry.icon);
-      }
-    }
+  MonitorWindow::MonitorWindow(apps::OkaruApp& app, bool visible)
+      : m_app(app), m_adapter(std::make_unique<Rows>(*this)) {
     m_app.setBuild([this](float width, float height, float scale) { return build(width, height, scale); });
     m_app.setKeyHandler([this](const KeyboardEvent& event) { return onKey(event); });
     m_app.setAfterBuild([this] {
       if (std::exchange(m_focusSearch, false) && m_search != nullptr) {
         m_app.focus(m_search->inputArea());
       }
+      animateGraphs();
     });
-    m_timer.startRepeating(std::chrono::seconds(1), [this] { tick(); });
+    m_app.setCloseRequestCallback([this] {
+      close();
+      return false;
+    });
+    // Otra instancia: se abre o, si ya estaba abierta, reaparece delante en el escritorio actual.
+    m_app.setToggleCallback([this] {
+      if (!m_app.hidden()) {
+        close();
+      }
+      DeferredCall::callLater([this] { open(); });
+    });
+    if (visible || !hasBattery()) {
+      startMonitor();
+    }
+    if (visible) {
+      m_timer.startRepeating(std::chrono::seconds(1), [this] { tick(); });
+    }
   }
 
   MonitorWindow::~MonitorWindow() = default;
 
+  void MonitorWindow::startMonitor() {
+    auto config = m_app.config().config().system.monitor; // conserva el sensor de temperatura elegido
+    config.enabled = true;
+    // Todas a la vez: el historial sigue a la más rápida y una más lenta saldría en escalones.
+    config.cpuPollSeconds = config.gpuPollSeconds = 0.5F;
+    config.memoryPollSeconds = config.networkPollSeconds = 0.5F;
+    m_monitor.emplace(config);
+    m_monitor->retainCpuTemp();
+    m_monitor->retainCpuCores();
+    m_monitor->retainGpuTemp();
+    m_monitor->retainGpuUsage();
+    m_monitor->retainGpuVram();
+  }
+
+  void MonitorWindow::open() {
+    if (!m_monitor) {
+      startMonitor();
+    }
+    m_timer.startRepeating(std::chrono::seconds(1), [this] { tick(); });
+    m_app.show();
+  }
+
+  void MonitorWindow::close() {
+    m_timer.stop();
+    m_app.hide();
+    // Después de que hide() destruya la escena. La próxima vez empieza como recién abierta.
+    DeferredCall::callLater([this] {
+      forgetScene();
+      m_view = View::Overview;
+      m_query.clear();
+      m_selectedPid = 0;
+      m_confirm.reset();
+      m_pending.reset();
+      m_menuAt.reset();
+      m_message.clear();
+      m_processes.clear();
+      m_rows.clear();
+      m_overviewScroll = {};
+      m_listScroll = {};
+      m_iconByProgram.clear(); // se pueden instalar apps mientras está oculta
+      m_iconPaths.clear();
+      if (hasBattery()) {
+        m_monitor.reset();
+      }
+    });
+  }
+
   void MonitorWindow::tick() {
     ++m_ticks;
-    if (m_view == View::Overview) {
-      updateOverview();
-    } else if (m_ticks % 2 == 0) {
+    if (m_view == View::Processes && m_ticks % 2 == 0) {
       readProcesses();
     }
     watchPending();
@@ -309,10 +387,10 @@ namespace okaru::monitor {
 
   // ── Escena ─────────────────────────────────────────────────────────────────────────────────────────
 
-  std::unique_ptr<Node> MonitorWindow::build(float width, float height, float scale) {
+  void MonitorWindow::forgetScene() {
     m_cpu = m_memory = m_gpu = m_network = {};
     m_cores.clear();
-    m_coresRow = nullptr;
+    m_coresGrid = nullptr;
     m_coresLabel = nullptr;
     m_disks.clear();
     m_uptime = nullptr;
@@ -324,6 +402,10 @@ namespace okaru::monitor {
     m_selectedInfo = nullptr;
     m_terminate = nullptr;
     m_kill = nullptr;
+  }
+
+  std::unique_ptr<Node> MonitorWindow::build(float width, float height, float scale) {
+    forgetScene();
 
     auto root = ui::node({.width = width, .height = height});
     root->addChild(ui::box({.fill = colorSpecFromRole(ColorRole::Surface), .width = width, .height = height}));
@@ -380,7 +462,7 @@ namespace okaru::monitor {
             .glyph = "x",
             .variant = ButtonVariant::Ghost,
             .tooltip = tr("apps.monitor.close"),
-            .onClick = [this] { m_app.quit(); },
+            .onClick = [this] { close(); },
         })
     );
     return header;
@@ -431,12 +513,12 @@ namespace okaru::monitor {
         )
     );
     cores->addChild(
-        ui::row({.out = &m_coresRow, .align = FlexAlign::Stretch, .gap = Style::spaceXs * scale, .flexGrow = 1.0F})
+        ui::column({.out = &m_coresGrid, .align = FlexAlign::Stretch, .gap = Style::spaceXs * scale, .flexGrow = 1.0F})
     );
-    m_coresRow->setMinHeight(84.0F * scale);
+    m_coresGrid->setMinHeight(84.0F * scale);
     cards.push_back(std::move(cores));
     cards.push_back(buildGauge(m_memory, tr("apps.monitor.memory"), scale));
-    if (m_monitor.hasGpu()) {
+    if (m_monitor->hasGpu()) {
       cards.push_back(buildGauge(m_gpu, tr("apps.monitor.gpu"), scale));
     }
     cards.push_back(buildGauge(m_network, tr("apps.monitor.network"), scale));
@@ -505,27 +587,111 @@ namespace okaru::monitor {
     return scroll;
   }
 
+  void MonitorWindow::animateGraphs() {
+    AnimationManager* animations = m_cpu.graph != nullptr ? m_cpu.graph->animationManager() : nullptr;
+    if (animations == nullptr) {
+      return;
+    }
+    animations->cancelForOwner(this);
+    // Solo da un aviso por cuadro (la posición sale del reloj) y se repite al terminar.
+    animations->animateTimer(
+        0.0F, 1.0F, 1000.0F, Easing::Linear, [this](float) { scrollGraphs(); }, [this] { animateGraphs(); }, this
+    );
+  }
+
+  void MonitorWindow::scrollGraphs() {
+    const auto now = std::chrono::steady_clock::now();
+    if (m_cpu.graph == nullptr || now - m_scrolledAt < kGraphFrame) {
+      return;
+    }
+    m_scrolledAt = now;
+    const auto sampledAt = m_monitor->history(1).back().sampledAt;
+    if (sampledAt != m_history.back().sampledAt && now >= sampledAt + kSampleDelay) {
+      updateOverview();
+    }
+    const std::chrono::duration<float> elapsed = now - m_history.back().sampledAt - kSampleDelay;
+    const std::chrono::duration<float> interval = m_monitor->historySampleInterval();
+    m_progress = std::clamp(elapsed / interval, 0.0F, 1.0F);
+    if (m_peakFrom != m_peak) {
+      plotNetwork();
+      if (m_progress >= 1.0F) {
+        m_peakFrom = m_peak;
+      }
+    }
+    for (const Gauge* gauge : {&m_cpu, &m_memory, &m_gpu, &m_network}) {
+      if (gauge->graph != nullptr) {
+        gauge->graph->setScroll(m_progress - 1.0F); // una muestra por detrás: la curva une puntos reales
+      }
+    }
+    for (const Gauge& core : m_cores) {
+      core.graph->setScroll(m_progress - 1.0F);
+    }
+    m_app.invalidate();
+  }
+
+  void MonitorWindow::plotCores() {
+    const std::size_t count = m_history.back().cpuCoreUsagePercent.size();
+    if (count > m_cores.size()) { // los núcleos llegan con la segunda muestra
+      const float gap = m_coresGrid->gap();
+      while (!m_coresGrid->children().empty()) {
+        m_coresGrid->removeChild(m_coresGrid->children().back().get());
+      }
+      m_cores.clear();
+      const std::size_t rows = std::clamp<std::size_t>((count + 7) / 8, 1, 4);
+      const std::size_t columns = (count + rows - 1) / rows;
+      for (std::size_t i = 0; i < rows * columns; ++i) {
+        if (i % columns == 0) {
+          m_coresGrid->addChild(ui::row({.align = FlexAlign::Stretch, .gap = gap, .flexGrow = 1.0F}));
+        }
+        auto cell = ui::column({.align = FlexAlign::Stretch, .flexGrow = 1.0F});
+        if (i < count) { // los huecos de la última fila quedan vacíos
+          cell->setFill(barTrack());
+          cell->setRadius(gap);
+          auto& core = m_cores.emplace_back();
+          auto value = ui::row(
+              {.paddingH = gap},
+              ui::label({
+                  .out = &core.value,
+                  .fontSize = Style::fontSizeMini * gap / Style::spaceXs,
+                  .color = colorSpecFromRole(ColorRole::OnSurfaceVariant),
+              })
+          );
+          value->setVisible(columns <= 8); // con más no cabe
+          cell->addChild(std::move(value));
+          auto graph = std::make_unique<Graph>();
+          graph->setFillOpacity(0.3F);
+          graph->setLineWidth(gap / Style::spaceXs);
+          graph->setFlexGrow(1.0F);
+          core.graph = static_cast<Graph*>(cell->addChild(std::move(graph)));
+        }
+        m_coresGrid->children().back()->addChild(std::move(cell));
+      }
+    }
+    const std::vector<SystemStats> recent(m_history.end() - kCoreSamples, m_history.end());
+    for (std::size_t i = 0; i < m_cores.size(); ++i) {
+      const auto usage = [i](const SystemStats& s) { // uno apagado desaparece de /proc/stat
+        return i < s.cpuCoreUsagePercent.size() ? s.cpuCoreUsagePercent[i] : 0.0;
+      };
+      plot(m_cores[i].graph, 0, recent, [&usage](const SystemStats& s) { return usage(s) / 100.0; });
+      m_cores[i].value->setText(percent(usage(recent.back())));
+    }
+  }
+
+  void MonitorWindow::plotNetwork() {
+    const double peak = std::lerp(m_peakFrom, m_peak, static_cast<double>(m_progress));
+    plot(m_network.graph, 0, m_history, [peak](const SystemStats& s) { return s.netRxBytesPerSec / peak; });
+    plot(m_network.graph, 1, m_history, [peak](const SystemStats& s) { return s.netTxBytesPerSec / peak; });
+  }
+
   void MonitorWindow::updateOverview() {
     if (m_cpu.graph == nullptr) {
       return;
     }
-    const SystemStats now = m_monitor.latest();
-    const auto history = m_monitor.history();
-    const auto plot = [&](Graph* graph, std::size_t series, const std::function<double(const SystemStats&)>& value) {
-      if (history.size() < 4) {
-        return;
-      }
-      std::vector<float> values;
-      values.reserve(history.size());
-      for (const SystemStats& sample : history) {
-        values.push_back(static_cast<float>(std::clamp(value(sample), 0.0, 1.0)));
-      }
-      graph->setSeries(series, std::move(values));
-      graph->markLayoutDirty();
-    };
+    const SystemStats now = m_monitor->latest();
+    m_history = m_monitor->history();
     const std::string separator = "  ·  ";
 
-    plot(m_cpu.graph, 0, [](const SystemStats& s) { return s.cpuUsagePercent / 100.0; });
+    plot(m_cpu.graph, 0, m_history, [](const SystemStats& s) { return s.cpuUsagePercent / 100.0; });
     m_cpu.value->setText(percent(now.cpuUsagePercent));
     std::string detail = tr("apps.monitor.load", "value", std::format("{:.2F}", now.loadAvg1));
     if (now.cpuFreqAvailable) {
@@ -536,7 +702,7 @@ namespace okaru::monitor {
     }
     m_cpu.detail->setText(detail);
 
-    plot(m_memory.graph, 0, [](const SystemStats& s) { return s.ramUsagePercent / 100.0; });
+    plot(m_memory.graph, 0, m_history, [](const SystemStats& s) { return s.ramUsagePercent / 100.0; });
     m_memory.value->setText(percent(now.ramUsagePercent));
     detail = FormatUnits::formatBinaryMibUsageAsGib(now.ramUsedMb, now.ramTotalMb);
     if (now.swapTotalMb > 0) {
@@ -546,7 +712,7 @@ namespace okaru::monitor {
     m_memory.detail->setText(detail);
 
     if (m_gpu.graph != nullptr) {
-      plot(m_gpu.graph, 0, [](const SystemStats& s) { return s.gpuUsagePercent.value_or(0.0) / 100.0; });
+      plot(m_gpu.graph, 0, m_history, [](const SystemStats& s) { return s.gpuUsagePercent.value_or(0.0) / 100.0; });
       m_gpu.value->setText(now.gpuUsagePercent ? percent(*now.gpuUsagePercent) : "--");
       detail.clear();
       if (now.gpuTempC) {
@@ -563,34 +729,24 @@ namespace okaru::monitor {
     }
 
     // La red no tiene máximo: se dibuja contra el pico visible, con un suelo para que el ruido no parezca tráfico.
-    double peak = 100'000.0;
-    for (const SystemStats& sample : history) {
-      peak = std::max({peak, sample.netRxBytesPerSec, sample.netTxBytesPerSec});
+    const double shown = std::lerp(m_peakFrom, m_peak, static_cast<double>(m_progress));
+    m_peak = 100'000.0;
+    for (const SystemStats& sample : m_history) {
+      m_peak = std::max({m_peak, sample.netRxBytesPerSec, sample.netTxBytesPerSec});
     }
-    plot(m_network.graph, 0, [peak](const SystemStats& s) { return s.netRxBytesPerSec / peak; });
-    plot(m_network.graph, 1, [peak](const SystemStats& s) { return s.netTxBytesPerSec / peak; });
+    m_peakFrom = shown > 0.0 ? shown : m_peak;
+    m_progress = 0.0F;
+    plotNetwork();
     m_network.value->setText("↓ " + FormatUnits::formatDecimalBytesPerSecond(now.netRxBytesPerSec));
     m_network.detail->setText(
         "↑ "
         + FormatUnits::formatDecimalBytesPerSecond(now.netTxBytesPerSec)
         + separator
-        + tr("apps.monitor.peak", "value", FormatUnits::formatDecimalBytesPerSecond(peak))
+        + tr("apps.monitor.peak", "value", FormatUnits::formatDecimalBytesPerSecond(m_peak))
     );
 
     const auto& usage = now.cpuCoreUsagePercent;
-    while (m_cores.size() < usage.size()) { // los núcleos llegan con la segunda muestra
-      ProgressBar* bar = nullptr;
-      m_coresRow->addChild(
-          ui::progressBar(
-              {.out = &bar, .track = barTrack(), .orientation = ProgressBarOrientation::Vertical, .flexGrow = 1.0F}
-          )
-      );
-      m_cores.push_back(bar);
-    }
-    for (std::size_t i = 0; i < m_cores.size(); ++i) {
-      m_cores[i]->setVisible(i < usage.size()); // uno apagado desaparece de /proc/stat
-      m_cores[i]->setProgress(i < usage.size() ? static_cast<float>(usage[i] / 100.0) : 0.0F);
-    }
+    plotCores();
     if (!usage.empty()) {
       m_coresLabel->setText(
           trp("apps.monitor.cores-info", static_cast<long>(usage.size()), "value", percent(std::ranges::max(usage)))
@@ -777,6 +933,14 @@ namespace okaru::monitor {
   }
 
   void MonitorWindow::readProcesses() {
+    if (m_iconByProgram.empty()) {
+      refreshDesktopEntriesIfSourcesChanged();
+      for (const DesktopEntry& entry : desktopEntries()) {
+        if (const std::string program = programOf(entry.exec); !program.empty() && !entry.icon.empty()) {
+          m_iconByProgram.try_emplace(StringUtils::toLower(program), entry.icon);
+        }
+      }
+    }
     m_processes = m_reader.read();
     refreshRows();
   }
@@ -1137,7 +1301,7 @@ namespace okaru::monitor {
       return true;
     }
     if (ctrl && (is(XKB_KEY_q) || is(XKB_KEY_w))) {
-      m_app.quit();
+      close();
       return true;
     }
     if (ctrl && (is(XKB_KEY_1) || is(XKB_KEY_2))) {

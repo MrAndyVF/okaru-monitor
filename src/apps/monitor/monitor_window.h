@@ -35,7 +35,7 @@ namespace okaru::monitor {
 
   class MonitorWindow {
   public:
-    explicit MonitorWindow(apps::OkaruApp& app);
+    MonitorWindow(apps::OkaruApp& app, bool visible);
     ~MonitorWindow();
 
   private:
@@ -74,9 +74,19 @@ namespace okaru::monitor {
     [[nodiscard]] std::unique_ptr<Node> buildConfirm(float width, float height, float scale);
 
     [[nodiscard]] bool onKey(const KeyboardEvent& event);
+    void startMonitor();
+    // Residente: cerrar la oculta y el proceso sigue, para que la próxima vez abra al instante.
+    void open();
+    void close();
+    void forgetScene();
     void show(View view);
     void tick();
     void updateOverview();
+    // Desliza los gráficos en cada cuadro mientras se vea el resumen.
+    void animateGraphs();
+    void scrollGraphs();
+    void plotNetwork();
+    void plotCores();
     void readProcesses();
     // Filtra y ordena lo ya leído.
     void refreshRows();
@@ -90,7 +100,7 @@ namespace okaru::monitor {
     [[nodiscard]] const std::string& iconFor(const Process& process);
 
     apps::OkaruApp& m_app;
-    SystemMonitorService m_monitor;
+    std::optional<SystemMonitorService> m_monitor; // vacío: oculta en un portátil
     ProcessReader m_reader;
     Timer m_timer;
     int m_ticks = 0;
@@ -124,8 +134,14 @@ namespace okaru::monitor {
     Gauge m_memory;
     Gauge m_gpu;
     Gauge m_network;
-    std::vector<ProgressBar*> m_cores;
-    Flex* m_coresRow = nullptr;
+    std::vector<SystemStats> m_history; // lo que dibujan los gráficos
+    std::chrono::steady_clock::time_point m_scrolledAt;
+    // Pico de la red: la escala pasa de uno a otro poco a poco, no de golpe.
+    double m_peakFrom = 0.0;
+    double m_peak = 0.0;
+    float m_progress = 1.0F;    // de la última muestra a la siguiente
+    std::vector<Gauge> m_cores; // sin detalle
+    Flex* m_coresGrid = nullptr;
     Label* m_coresLabel = nullptr;
     std::vector<DiskRow> m_disks;
     Label* m_uptime = nullptr;
